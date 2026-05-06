@@ -1,0 +1,692 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>静谧垂钓 - 钓鱼模拟器</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body, html {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background-color: #87CEEB; /* 天空蓝默认背景 */
+            
+            /* 关键修复：完全禁止移动端的默认手势（如滑动、双击缩放），确保长按和点击被游戏接管 */
+            touch-action: none; 
+            user-select: none;
+            -webkit-user-select: none;
+            -webkit-touch-callout: none;
+        }
+        #gameCanvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+        }
+        /* 简单的水波纹动画 */
+        @keyframes ripple {
+            0% { transform: scale(0); opacity: 1; }
+            100% { transform: scale(3); opacity: 0; }
+        }
+        .ripple-effect {
+            position: absolute;
+            border: 2px solid white;
+            border-radius: 50%;
+            animation: ripple 1s linear forwards;
+            pointer-events: none;
+        }
+        
+        /* 隐藏滚动条 */
+        ::-webkit-scrollbar {
+            width: 6px;
+        }
+        ::-webkit-scrollbar-track {
+            background: rgba(255, 255, 255, 0.1);
+        }
+        ::-webkit-scrollbar-thumb {
+            background: rgba(255, 255, 255, 0.3);
+            border-radius: 3px;
+        }
+    </style>
+</head>
+<body class="text-white font-sans antialiased bg-sky-800">
+
+    <!-- 游戏主画布 -->
+    <canvas id="gameCanvas"></canvas>
+
+    <!-- UI 叠加层 -->
+    <div id="uiLayer" class="absolute inset-0 pointer-events-none flex flex-col justify-between p-4 md:p-8">
+        
+        <!-- 顶部状态栏 -->
+        <div class="flex justify-between items-start">
+            <div class="bg-black/40 backdrop-blur-md p-4 rounded-xl border border-white/20 shadow-lg pointer-events-auto">
+                <h1 class="text-2xl font-bold mb-1 text-blue-200">静谧垂钓 🎣</h1>
+                <div class="flex items-center space-x-4">
+                    <div>
+                        <p class="text-xs text-gray-300">金币</p>
+                        <p class="text-xl font-bold text-yellow-400" id="moneyDisplay">0 🪙</p>
+                    </div>
+                    <div>
+                        <p class="text-xs text-gray-300">已捕获</p>
+                        <p class="text-xl font-bold text-green-400" id="catchCountDisplay">0</p>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 背包/历史记录按钮 -->
+            <button id="inventoryBtn" class="pointer-events-auto bg-white/10 hover:bg-white/20 backdrop-blur-md p-3 rounded-full transition shadow-lg border border-white/20 text-xl">
+                🎒
+            </button>
+        </div>
+
+        <!-- 中心提示文本 -->
+        <div class="absolute top-1/2 left-1/2 transform -translate-x-1/2 -translate-y-1/2 text-center transition-opacity duration-300" id="centerMessage">
+            <h2 class="text-3xl md:text-5xl font-bold text-white drop-shadow-[0_2px_2px_rgba(0,0,0,0.8)] animate-pulse">点击屏幕抛竿</h2>
+            <p class="text-sm md:text-base text-gray-200 mt-2 drop-shadow-[0_1px_1px_rgba(0,0,0,0.8)]">按住鼠标或长按屏幕来进行拉扯</p>
+        </div>
+
+        <!-- 溜鱼小游戏 UI (默认隐藏) -->
+        <div id="fishingMinigame" class="absolute top-1/2 left-1/2 transform -translate-x-1/2 -translate-y-1/2 flex items-center space-x-6 hidden pointer-events-none">
+            <!-- 捕捉进度条 -->
+            <div class="h-64 w-4 bg-black/50 rounded-full overflow-hidden border border-white/30 relative">
+                <div id="captureProgress" class="absolute bottom-0 w-full bg-green-500 transition-all duration-75" style="height: 0%;"></div>
+            </div>
+            
+            <!-- 拉扯力度条 -->
+            <div class="h-64 w-12 bg-blue-900/60 rounded-lg border-2 border-blue-300/50 relative overflow-hidden backdrop-blur-sm shadow-[0_0_15px_rgba(59,130,246,0.5)]">
+                <!-- 鱼的活动区域 (目标区) -->
+                <div id="fishZone" class="absolute w-full bg-green-400/40 border-y-2 border-green-400" style="height: 25%; bottom: 50%;">
+                    <div class="absolute inset-0 flex items-center justify-center opacity-70 text-2xl">🐟</div>
+                </div>
+                <!-- 玩家拉力指示器 -->
+                <div id="playerIndicator" class="absolute w-full h-8 bg-gradient-to-r from-orange-400 to-red-500 border-2 border-white rounded shadow-lg transform -translate-y-1/2 flex items-center justify-center" style="bottom: 20%;">
+                    <div class="w-2 h-1 bg-white rounded-full"></div>
+                </div>
+            </div>
+            
+            <div class="text-white/80 font-bold tracking-widest text-sm md:text-base drop-shadow-md" style="writing-mode: vertical-rl;">
+                拉扯中...长按屏幕发力
+            </div>
+        </div>
+
+    </div>
+
+    <!-- 侧边栏背包面板 -->
+    <div id="inventoryPanel" class="fixed right-0 top-0 h-full w-80 bg-slate-900/95 backdrop-blur-xl border-l border-white/10 transform translate-x-full transition-transform duration-300 z-50 flex flex-col shadow-2xl pointer-events-auto">
+        <div class="p-6 border-b border-white/10 flex justify-between items-center">
+            <h3 class="text-xl font-bold text-white">捕获记录 🎒</h3>
+            <button id="closeInventoryBtn" class="text-gray-400 hover:text-white text-3xl leading-none">&times;</button>
+        </div>
+        <div id="inventoryList" class="flex-1 overflow-y-auto p-4 space-y-3">
+            <div class="text-center text-gray-500 mt-10">还没有钓到鱼，快去下竿吧！</div>
+        </div>
+    </div>
+
+    <script>
+        // --- 游戏配置与数据 ---
+        const GAME_STATE = {
+            IDLE: 0,        // 空闲，等待抛竿
+            CASTING: 1,     // 抛竿动画中
+            WAITING: 2,     // 等待鱼上钩
+            BITE: 3,        // 咬钩！(需要反应)
+            REELING: 4,     // 溜鱼小游戏进行中
+            SHOW_RESULT: 5  // 展示结果
+        };
+
+        const FISH_DATABASE = [
+            { id: 1, name: "破旧的靴子", type: "junk", rarity: "垃圾", rarityColor: "text-gray-400", value: 1, difficulty: 0.2, weight: "0.5kg", emoji: "👢", description: "不知道谁掉进水里的..." },
+            { id: 2, name: "水草", type: "junk", rarity: "垃圾", rarityColor: "text-gray-400", value: 2, difficulty: 0.1, weight: "0.2kg", emoji: "🌿", description: "只是一团水草。" },
+            { id: 3, name: "小鲫鱼", type: "fish", rarity: "普通", rarityColor: "text-white", value: 10, difficulty: 0.8, weight: "0.3kg", emoji: "🐟", description: "最常见的鱼类，适合炖汤。" },
+            { id: 4, name: "大草鱼", type: "fish", rarity: "普通", rarityColor: "text-white", value: 18, difficulty: 1.2, weight: "2.5kg", emoji: "🐟", description: "体型较大的淡水鱼。" },
+            { id: 5, name: "红鲤鱼", type: "fish", rarity: "稀有", rarityColor: "text-blue-400", value: 50, difficulty: 1.8, weight: "1.8kg", emoji: "🐡", description: "颜色鲜艳，寓意吉祥。" },
+            { id: 6, name: "黑鱼", type: "fish", rarity: "稀有", rarityColor: "text-blue-400", value: 80, difficulty: 2.5, weight: "3.2kg", emoji: "🦈", description: "性格凶猛，力气很大。" },
+            { id: 7, name: "金枪鱼", type: "fish", rarity: "史诗", rarityColor: "text-purple-400", value: 250, difficulty: 3.5, weight: "45kg", emoji: "🐬", description: "海洋中的流线型刺客，极其难钓。" },
+            { id: 8, name: "黄金帝王鲑", type: "fish", rarity: "传说", rarityColor: "text-yellow-400", value: 1000, difficulty: 5.0, weight: "120kg", emoji: "🐠", description: "传说中的水神化身，可遇不可求！" },
+        ];
+
+        // --- 全局状态 ---
+        let state = GAME_STATE.IDLE;
+        let money = 0;
+        let totalCatches = 0;
+        let inventory = [];
+        
+        // 渲染相关
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        let width, height;
+        let animationFrameId;
+
+        // 交互相关
+        let isMouseDown = false;
+        
+        // 钓鱼机制参数
+        let bobberX = 0;
+        let bobberY = 0;
+        let castTargetX = 0;
+        let castTargetY = 0;
+        let waitTimer = 0;
+        let biteWindowTimer = 0;
+        let currentFish = null;
+        
+        // 小游戏参数
+        let minigame = {
+            fishPos: 0.5,
+            fishTargetPos: 0.5,
+            fishVelocity: 0,
+            fishZoneSize: 0.3,
+            playerPos: 0.1,
+            playerVelocity: 0,
+            
+            // --- 核心手感修改区域 ---
+            playerAcceleration: 0.005, // 大幅降低上升加速度 (原 0.012)
+            playerDeceleration: 0.004, // 大幅降低松手时的掉落速度 (原 0.008)
+            playerFriction: 0.92,      // 增加阻力滑行感，让动作更平滑不顿挫 (原 0.88)
+            
+            captureProgress: 0.2,
+            progressSpeed: 0.0025,     // 稍微放缓进度条积累速度
+            decaySpeed: 0.001,         // 稍微放缓进度条掉落速度
+            timer: 0
+        };
+
+        // --- DOM 元素缓存 ---
+        const domElements = {
+            centerMessage: document.getElementById('centerMessage'),
+            moneyDisplay: document.getElementById('moneyDisplay'),
+            catchCountDisplay: document.getElementById('catchCountDisplay'),
+            fishingMinigame: document.getElementById('fishingMinigame'),
+            fishZone: document.getElementById('fishZone'),
+            playerIndicator: document.getElementById('playerIndicator'),
+            captureProgress: document.getElementById('captureProgress'),
+            inventoryBtn: document.getElementById('inventoryBtn'),
+            closeInventoryBtn: document.getElementById('closeInventoryBtn'),
+            inventoryPanel: document.getElementById('inventoryPanel'),
+            inventoryList: document.getElementById('inventoryList')
+        };
+
+        // --- 初始化 ---
+        function init() {
+            resize();
+            window.addEventListener('resize', resize);
+            
+            // 使用 Pointer Events 代替 Mouse/Touch 事件，完美兼容移动端和PC
+            window.addEventListener('pointerdown', handleInputDown);
+            window.addEventListener('pointerup', handleInputUp);
+            window.addEventListener('pointercancel', handleInputUp);
+            
+            // UI 事件
+            domElements.inventoryBtn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                domElements.inventoryPanel.classList.remove('translate-x-full');
+            });
+            domElements.closeInventoryBtn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                domElements.inventoryPanel.classList.add('translate-x-full');
+            });
+
+            lastTime = performance.now();
+            gameLoop(lastTime);
+        }
+
+        function resize() {
+            width = window.innerWidth;
+            height = window.innerHeight;
+            canvas.width = width;
+            canvas.height = height;
+        }
+
+        // --- 输入处理 ---
+        function handleInputDown(e) {
+            // 如果点击的是按钮或者背包面板，不触发游戏操作
+            if(e.target.tagName === 'BUTTON' || e.target.closest('#inventoryPanel')) return;
+            
+            isMouseDown = true;
+            
+            switch(state) {
+                case GAME_STATE.IDLE:
+                    startCasting(e);
+                    break;
+                case GAME_STATE.BITE:
+                    startReeling();
+                    break;
+                case GAME_STATE.SHOW_RESULT:
+                    resetToIdle();
+                    break;
+            }
+        }
+
+        function handleInputUp(e) {
+            isMouseDown = false;
+        }
+
+        // --- 核心游戏逻辑 ---
+        
+        function startCasting(e) {
+            let clientX = e.clientX || width/2;
+            let clientY = e.clientY || height/2;
+            
+            castTargetX = clientX;
+            castTargetY = Math.max(height * 0.4, clientY); // 最少抛到水面
+            
+            bobberX = width / 2;
+            bobberY = height;
+            
+            state = GAME_STATE.CASTING;
+            updateUIState();
+        }
+
+        function createRipple(x, y) {
+            const ripple = document.createElement('div');
+            ripple.className = 'ripple-effect';
+            ripple.style.left = `${x - 10}px`;
+            ripple.style.top = `${y - 10}px`;
+            ripple.style.width = '20px';
+            ripple.style.height = '20px';
+            document.body.appendChild(ripple);
+            setTimeout(() => {
+                if (ripple.parentNode) ripple.parentNode.removeChild(ripple);
+            }, 1000);
+        }
+
+        function triggerBite() {
+            state = GAME_STATE.BITE;
+            biteWindowTimer = performance.now() + 2000; 
+            
+            const rand = Math.random() * 100;
+            let cumulativeProb = 0;
+            let probs = [
+                {id: 1, p: 10}, {id: 2, p: 10}, // 垃圾 20%
+                {id: 3, p: 40}, {id: 4, p: 20}, // 普通 60%
+                {id: 5, p: 7},  {id: 6, p: 2},  // 稀有 9%
+                {id: 7, p: 0.9},{id: 8, p: 0.1} // 史诗 0.9%, 传说 0.1%
+            ];
+            
+            let selectedId = 3;
+            for(let item of probs) {
+                cumulativeProb += item.p;
+                if(rand <= cumulativeProb) {
+                    selectedId = item.id;
+                    break;
+                }
+            }
+            currentFish = FISH_DATABASE.find(f => f.id === selectedId);
+            updateUIState();
+            createRipple(bobberX, bobberY);
+        }
+
+        function startReeling() {
+            state = GAME_STATE.REELING;
+            
+            minigame.fishPos = 0.5;
+            minigame.playerPos = 0.1;
+            minigame.playerVelocity = 0;
+            minigame.captureProgress = 0.2;
+            minigame.timer = 0;
+            
+            let diff = currentFish.difficulty;
+            minigame.fishZoneSize = Math.max(0.15, 0.4 - (diff * 0.05));
+            // 配合力度条手感，进一步放缓捕捉进度的动态变化
+            minigame.progressSpeed = 0.0025 / (1 + diff * 0.15);
+            minigame.decaySpeed = 0.001 * (1 + diff * 0.2);
+            
+            updateUIState();
+        }
+
+        function handleMinigameUpdate(dt) {
+            minigame.timer += dt;
+            
+            // 【物理系统更新】
+            if (isMouseDown) {
+                minigame.playerVelocity += minigame.playerAcceleration;
+            } else {
+                minigame.playerVelocity -= minigame.playerDeceleration;
+            }
+            
+            minigame.playerPos += minigame.playerVelocity;
+            minigame.playerVelocity *= minigame.playerFriction;
+            
+            // 边界约束
+            if (minigame.playerPos < 0) {
+                minigame.playerPos = 0;
+                minigame.playerVelocity = 0;
+            }
+            if (minigame.playerPos > 1) {
+                minigame.playerPos = 1;
+                minigame.playerVelocity = 0;
+                // 触顶略微掉一点进度作为惩罚，提醒玩家
+                minigame.captureProgress = Math.max(0, minigame.captureProgress - 0.005);
+            }
+            
+            let diff = currentFish.difficulty;
+            if (Math.random() < 0.015 * diff) {
+                minigame.fishTargetPos = Math.random() * (1 - minigame.fishZoneSize) + minigame.fishZoneSize/2;
+            }
+            
+            let moveSpeed = 0.015 + (diff * 0.008);
+            if (minigame.fishPos < minigame.fishTargetPos) {
+                minigame.fishVelocity += moveSpeed * 0.1;
+            } else {
+                minigame.fishVelocity -= moveSpeed * 0.1;
+            }
+            
+            minigame.fishVelocity += (Math.random() - 0.5) * 0.01 * diff;
+            minigame.fishVelocity = Math.max(-moveSpeed, Math.min(moveSpeed, minigame.fishVelocity));
+            minigame.fishPos += minigame.fishVelocity;
+            
+            if (minigame.fishPos < minigame.fishZoneSize/2) {
+                minigame.fishPos = minigame.fishZoneSize/2;
+                minigame.fishVelocity *= -0.5;
+            }
+            if (minigame.fishPos > 1 - minigame.fishZoneSize/2) {
+                minigame.fishPos = 1 - minigame.fishZoneSize/2;
+                minigame.fishVelocity *= -0.5;
+            }
+
+            let dist = Math.abs(minigame.playerPos - minigame.fishPos);
+            let inZone = dist < (minigame.fishZoneSize / 2);
+            
+            if (inZone) {
+                minigame.captureProgress += minigame.progressSpeed;
+                domElements.fishZone.classList.replace('bg-green-400/40', 'bg-emerald-400/70');
+            } else {
+                minigame.captureProgress -= minigame.decaySpeed;
+                domElements.fishZone.classList.replace('bg-emerald-400/70', 'bg-green-400/40');
+            }
+            
+            if (minigame.captureProgress >= 1) {
+                finishMinigame(true);
+            } else if (minigame.captureProgress <= 0) {
+                finishMinigame(false);
+            }
+            
+            updateMinigameUI();
+        }
+
+        function updateMinigameUI() {
+            domElements.playerIndicator.style.bottom = `${minigame.playerPos * 100}%`;
+            domElements.fishZone.style.bottom = `${(minigame.fishPos) * 100}%`;
+            domElements.fishZone.style.height = `${minigame.fishZoneSize * 100}%`;
+            
+            let prog = Math.max(0, Math.min(100, minigame.captureProgress * 100));
+            domElements.captureProgress.style.height = `${prog}%`;
+            
+            if(prog > 80) domElements.captureProgress.className = "absolute bottom-0 w-full transition-all duration-75 bg-green-400 shadow-[0_0_10px_#4ade80]";
+            else if(prog < 30) domElements.captureProgress.className = "absolute bottom-0 w-full transition-all duration-75 bg-red-500 shadow-[0_0_10px_#ef4444]";
+            else domElements.captureProgress.className = "absolute bottom-0 w-full transition-all duration-75 bg-yellow-400 shadow-[0_0_10px_#facc15]";
+        }
+
+        function finishMinigame(success) {
+            state = GAME_STATE.SHOW_RESULT;
+            isMouseDown = false; 
+            
+            if (success) {
+                money += currentFish.value;
+                totalCatches++;
+                inventory.unshift(currentFish);
+                
+                domElements.moneyDisplay.innerText = `${money} 🪙`;
+                domElements.catchCountDisplay.innerText = totalCatches;
+                updateInventoryUI();
+                
+                showResultMessage(`捕获成功！<br><span class="text-6xl my-4 block">${currentFish.emoji}</span><span class="${currentFish.rarityColor} text-2xl font-bold">${currentFish.name}</span><br><span class="text-lg text-yellow-400">+${currentFish.value} 🪙</span><br><span class="text-sm text-gray-300 mt-2 block">${currentFish.description}</span>`, "bg-emerald-600/80");
+            } else {
+                showResultMessage("鱼跑掉了...<br><span class=\"text-4xl my-4 block\">💦</span><span class=\"text-lg text-gray-300\">稍微放松一点控制！</span>", "bg-red-600/80");
+            }
+        }
+
+        function updateInventoryUI() {
+            if (inventory.length === 0) return;
+            domElements.inventoryList.innerHTML = '';
+            
+            inventory.forEach((item) => {
+                let div = document.createElement('div');
+                div.className = "bg-white/5 rounded-lg p-3 flex items-center border border-white/10 hover:bg-white/10 transition";
+                div.innerHTML = `
+                    <div class="text-4xl mr-4">${item.emoji}</div>
+                    <div class="flex-1">
+                        <div class="flex justify-between items-center">
+                            <span class="font-bold ${item.rarityColor}">${item.name}</span>
+                            <span class="text-xs text-gray-400">${item.weight}</span>
+                        </div>
+                        <div class="flex justify-between items-center mt-1">
+                            <span class="text-xs bg-black/30 px-2 py-0.5 rounded text-gray-300">${item.rarity}</span>
+                            <span class="text-sm text-yellow-400">${item.value} 🪙</span>
+                        </div>
+                    </div>
+                `;
+                domElements.inventoryList.appendChild(div);
+            });
+        }
+
+        function showResultMessage(html, bgClass) {
+            domElements.centerMessage.classList.remove('opacity-0', 'hidden');
+            domElements.centerMessage.innerHTML = `
+                <div class="${bgClass} p-8 rounded-2xl border-2 border-white/30 shadow-2xl backdrop-blur-md transform transition-transform animate-bounce-in pointer-events-none">
+                    <h2 class="text-xl md:text-3xl font-bold text-white leading-relaxed text-center">
+                        ${html}
+                    </h2>
+                    <p class="text-sm text-white/70 mt-6 text-center animate-pulse">点击屏幕继续</p>
+                </div>
+            `;
+            domElements.fishingMinigame.classList.add('hidden');
+        }
+
+        function resetToIdle() {
+            state = GAME_STATE.IDLE;
+            currentFish = null;
+            updateUIState();
+        }
+
+        function updateUIState() {
+            switch(state) {
+                case GAME_STATE.IDLE:
+                    domElements.centerMessage.classList.remove('hidden');
+                    domElements.centerMessage.innerHTML = `<h2 class="text-3xl md:text-5xl font-bold text-white drop-shadow-[0_2px_2px_rgba(0,0,0,0.8)] animate-pulse">点击屏幕抛竿</h2><p class="text-sm md:text-base text-gray-200 mt-2 drop-shadow-[0_1px_1px_rgba(0,0,0,0.8)]">享受宁静的垂钓时光</p>`;
+                    domElements.fishingMinigame.classList.add('hidden');
+                    break;
+                case GAME_STATE.CASTING:
+                case GAME_STATE.WAITING:
+                    domElements.centerMessage.classList.add('hidden');
+                    domElements.fishingMinigame.classList.add('hidden');
+                    break;
+                case GAME_STATE.BITE:
+                    domElements.centerMessage.classList.remove('hidden');
+                    domElements.centerMessage.innerHTML = `<h2 class="text-6xl md:text-8xl font-bold text-red-500 drop-shadow-[0_4px_4px_rgba(0,0,0,0.8)] animate-bounce">!</h2><p class="text-xl text-white font-bold drop-shadow-md">快点击收线！</p>`;
+                    break;
+                case GAME_STATE.REELING:
+                    domElements.centerMessage.classList.add('hidden');
+                    domElements.fishingMinigame.classList.remove('hidden');
+                    break;
+            }
+        }
+
+        // --- 渲染循环 ---
+        let lastTime = 0;
+        
+        function drawBackground(ctx) {
+            let gradientSky = ctx.createLinearGradient(0, 0, 0, height * 0.4);
+            gradientSky.addColorStop(0, "#4facfe");
+            gradientSky.addColorStop(1, "#00f2fe");
+            ctx.fillStyle = gradientSky;
+            ctx.fillRect(0, 0, width, height * 0.4);
+
+            ctx.fillStyle = "rgba(255, 255, 200, 0.8)";
+            ctx.beginPath();
+            ctx.arc(width * 0.8, height * 0.15, 40, 0, Math.PI * 2);
+            ctx.fill();
+
+            ctx.fillStyle = "#2c5282";
+            ctx.beginPath();
+            ctx.moveTo(0, height * 0.4);
+            ctx.lineTo(width * 0.2, height * 0.25);
+            ctx.lineTo(width * 0.5, height * 0.4);
+            ctx.lineTo(width * 0.8, height * 0.2);
+            ctx.lineTo(width, height * 0.4);
+            ctx.fill();
+
+            let gradientWater = ctx.createLinearGradient(0, height * 0.4, 0, height);
+            gradientWater.addColorStop(0, "#0284c7");
+            gradientWater.addColorStop(1, "#082f49");
+            ctx.fillStyle = gradientWater;
+            ctx.fillRect(0, height * 0.4, width, height * 0.6);
+            
+            ctx.fillStyle = "rgba(255, 255, 255, 0.1)";
+            for(let i=0; i<10; i++) {
+                ctx.fillRect(Math.random()*width, height*0.4 + Math.random()*height*0.6, Math.random()*100+50, 2);
+            }
+        }
+
+        function drawRodAndLine(ctx) {
+            if (state === GAME_STATE.IDLE || state === GAME_STATE.SHOW_RESULT) return;
+
+            const rodBaseX = width * 0.4;
+            const rodBaseY = height + 50;
+            const rodTipX = width * 0.45;
+            const rodTipY = height * 0.6;
+
+            ctx.strokeStyle = "#8b4513";
+            ctx.lineWidth = 6;
+            ctx.lineCap = "round";
+            ctx.beginPath();
+            ctx.moveTo(rodBaseX, rodBaseY);
+            
+            if (state === GAME_STATE.REELING) {
+                let bendX = rodTipX + (bobberX - rodTipX) * 0.2;
+                let bendY = rodTipY - 50 * minigame.playerPos;
+                ctx.quadraticCurveTo(width*0.42, height*0.8, bendX, bendY);
+                
+                ctx.strokeStyle = "rgba(255, 255, 255, 0.6)";
+                ctx.lineWidth = 1.5;
+                ctx.beginPath();
+                ctx.moveTo(bendX, bendY);
+                ctx.lineTo(bobberX, bobberY);
+                ctx.stroke();
+            } else {
+                ctx.lineTo(rodTipX, rodTipY);
+                ctx.stroke();
+
+                ctx.strokeStyle = "rgba(255, 255, 255, 0.4)";
+                ctx.lineWidth = 1;
+                ctx.beginPath();
+                ctx.moveTo(rodTipX, rodTipY);
+                
+                if (state === GAME_STATE.CASTING) {
+                    ctx.quadraticCurveTo((rodTipX + bobberX)/2, Math.min(rodTipY, bobberY) - 100, bobberX, bobberY);
+                } else {
+                    ctx.quadraticCurveTo((rodTipX + bobberX)/2, (rodTipY + bobberY)/2 + 20, bobberX, bobberY);
+                }
+                ctx.stroke();
+            }
+        }
+
+        function drawBobber(ctx, time) {
+            if (state === GAME_STATE.IDLE || state === GAME_STATE.SHOW_RESULT) return;
+
+            let renderY = bobberY;
+
+            if (state === GAME_STATE.WAITING) {
+                renderY += Math.sin(time / 300) * 3;
+            } else if (state === GAME_STATE.BITE) {
+                renderY += (Math.sin(time / 50) > 0 ? 5 : -2) + 10;
+                
+                ctx.fillStyle = "rgba(255,255,255,0.8)";
+                ctx.beginPath();
+                ctx.arc(bobberX + (Math.random()-0.5)*10, renderY, Math.random()*4+2, 0, Math.PI*2);
+                ctx.fill();
+            } else if (state === GAME_STATE.REELING) {
+                bobberX += (Math.random() - 0.5) * 10;
+                renderY += (Math.random() - 0.5) * 10;
+                bobberX = Math.max(width*0.2, Math.min(width*0.8, bobberX));
+                renderY = Math.max(height*0.4, Math.min(height*0.9, renderY));
+                
+                ctx.fillStyle = "rgba(255,255,255,0.6)";
+                for(let i=0; i<3; i++) {
+                    ctx.beginPath();
+                    ctx.arc(bobberX + (Math.random()-0.5)*30, renderY + (Math.random()-0.5)*10, Math.random()*8+2, 0, Math.PI*2);
+                    ctx.fill();
+                }
+            }
+
+            ctx.save();
+            ctx.translate(bobberX, renderY);
+            if(state === GAME_STATE.WAITING) {
+                ctx.rotate(Math.sin(time/400) * 0.1);
+            }
+            
+            ctx.fillStyle = "white";
+            ctx.beginPath();
+            ctx.arc(0, 0, 6, 0, Math.PI);
+            ctx.fill();
+            
+            ctx.fillStyle = "#ef4444";
+            ctx.beginPath();
+            ctx.arc(0, 0, 6, Math.PI, Math.PI * 2);
+            ctx.fill();
+
+            ctx.fillStyle = "black";
+            ctx.fillRect(-0.5, -12, 1, 6);
+
+            ctx.restore();
+        }
+
+        function gameLoop(currentTime) {
+            const dt = currentTime - lastTime;
+            lastTime = currentTime;
+
+            ctx.clearRect(0, 0, width, height);
+            drawBackground(ctx);
+
+            if (state === GAME_STATE.CASTING) {
+                let dx = castTargetX - bobberX;
+                let dy = castTargetY - bobberY;
+                bobberX += dx * 0.1;
+                bobberY += dy * 0.1;
+                
+                if (Math.abs(dx) < 2 && Math.abs(dy) < 2) {
+                    state = GAME_STATE.WAITING;
+                    createRipple(bobberX, bobberY);
+                    waitTimer = currentTime + 2000 + Math.random() * 5000;
+                    updateUIState();
+                }
+            } 
+            else if (state === GAME_STATE.WAITING) {
+                if (currentTime > waitTimer) {
+                    triggerBite();
+                }
+            }
+            else if (state === GAME_STATE.BITE) {
+                if (currentTime > biteWindowTimer) {
+                    showResultMessage("太慢了...<br><span class='text-lg mt-2 inline-block'>鱼把饵吃完跑了。</span>", "bg-gray-800/80");
+                    state = GAME_STATE.SHOW_RESULT;
+                    isMouseDown = false;
+                }
+            }
+            else if (state === GAME_STATE.REELING) {
+                handleMinigameUpdate(dt);
+            }
+
+            drawRodAndLine(ctx);
+            drawBobber(ctx, currentTime);
+
+            animationFrameId = requestAnimationFrame(gameLoop);
+        }
+
+        const style = document.createElement('style');
+        style.innerHTML = `
+            @keyframes bounce-in {
+                0% { transform: scale(0.8); opacity: 0; }
+                50% { transform: scale(1.05); opacity: 1; }
+                100% { transform: scale(1); opacity: 1; }
+            }
+            .animate-bounce-in {
+                animation: bounce-in 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275) forwards;
+            }
+        `;
+        document.head.appendChild(style);
+
+        window.onload = init;
+
+    </script>
+</body>
+</html>
